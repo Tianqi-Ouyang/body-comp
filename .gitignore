@@ -1,0 +1,17 @@
+# R
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+*.Rproj
+
+# Quarto
+/.quarto/
+*_files/
+*_cache/
+
+# macOS
+.DS_Store
+
+# Temp
+~$*

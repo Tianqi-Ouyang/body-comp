@@ -1,0 +1,289 @@
+---
+title: "New plots"
+date: "2025-04-28"
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r setup, include=FALSE}
+library(tidyverse)
+library(tableone)
+library(writexl)
+library(gtsummary)
+library(survival)
+library(ggplot2)
+library(readxl)
+library(ggpubr)
+library(splines)
+library(xlsx)
+library(lattice)
+library(mice)
+library(DescTools)
+library(survminer)
+library(finalfit)
+library(tidycmprsk)
+library(sqldf)
+library(ggsurvfit)
+library(gridExtra)
+library(openxlsx)
+library(officer)
+library(rvg)
+
+master <- readxl::read_excel("OncoGFR_MGH_final_0428.xlsx")
+
+Cockcroft <- function(age, weight_kg, male, cre) {
+  if (male == 0) {
+    value <- (140 - age) * weight_kg * 0.85 / (72 * cre)
+  } else {
+    value <- (140 - age) * weight_kg / (72 * cre)
+  }
+}
+
+master <- master %>%
+  mutate(height_inches = height / 2.54,
+         IBW_kg = case_when(sex == "Male"   & height_inches >= 60 ~ 50   + 2.3   * (height_inches - 60),
+                            sex == "Female" & height_inches >= 60 ~ 45.5 + 2.3   * (height_inches - 60),
+                            sex == "Male"   & height_inches <  60 ~ 50   - 0.833 * (height_inches - 60),
+                            sex == "Female" & height_inches <  60 ~ 45.5 - 0.758 * (height_inches - 60)),
+         AjBW = IBW_kg + 0.4 * (weight - IBW_kg))
+
+master$Cockcroft_IDEAL          <- mapply(Cockcroft, master$age, master$IBW_kg, master$male, master$Cr)
+master$Cockcroft                <- mapply(Cockcroft, master$age, master$weight, master$male, master$Cr)
+master$Cockcroft_IDEAL_adjusted <- mapply(Cockcroft, master$age, master$AjBW,   master$male, master$Cr)
+
+master <- master %>%
+  mutate(diff_Cockcroft_IDEAL_measured_unadj     = mGFR_unindexed - Cockcroft_IDEAL,
+         diff_Cockcroft_measured_unadj           = mGFR_unindexed - Cockcroft,
+         diff_Cockcroft_IDEAL_adj_measured_unadj = mGFR_unindexed - Cockcroft_IDEAL_adjusted)
+
+# Output directory for downloadable PPTX plots (relative to the .qmd file)
+plot_dir <- "plots_pptx"
+dir.create(plot_dir, showWarnings = FALSE, recursive = TRUE)
+
+# Helper: save a ggplot as an editable PowerPoint slide
+save_plot_as_pptx <- function(p, filename, width = 9, height = 6) {
+  doc <- read_pptx()
+  doc <- add_slide(doc, layout = "Title and Content", master = "Office Theme")
+  doc <- ph_with(doc, dml(ggobj = p),
+                 location = ph_location(left = 0.5, top = 0.5,
+                                        width = width, height = height))
+  print(doc, target = filename)
+  invisible(filename)
+}
+
+# Common axis labels
+xlab_bmi <- expression("Body mass index (kg/m"^2*")")
+xlab_tai <- expression("Total adiposity index (cm"^2*"/m"^2*")")
+ylab_diff <- "Measured GFR minus Cockcroft Gault"
+```
+
+# Age summary (median and IQR)
+
+```{r age-summary}
+age_summary <- master %>%
+  summarise(
+    N       = sum(!is.na(age)),
+    Median  = median(age, na.rm = TRUE),
+    Q1      = quantile(age, 0.25, na.rm = TRUE),
+    Q3      = quantile(age, 0.75, na.rm = TRUE),
+    IQR     = IQR(age, na.rm = TRUE)
+  ) %>%
+  mutate(`Median [IQR]` = sprintf("%.1f [%.1f, %.1f]", Median, Q1, Q3))
+
+knitr::kable(age_summary, caption = "Age: median and interquartile range (overall)")
+
+age_summary_sex <- master %>%
+  group_by(sex) %>%
+  summarise(
+    N       = sum(!is.na(age)),
+    Median  = median(age, na.rm = TRUE),
+    Q1      = quantile(age, 0.25, na.rm = TRUE),
+    Q3      = quantile(age, 0.75, na.rm = TRUE),
+    IQR     = IQR(age, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(`Median [IQR]` = sprintf("%.1f [%.1f, %.1f]", Median, Q1, Q3))
+
+knitr::kable(age_summary_sex, caption = "Age: median and interquartile range by sex")
+```
+
+# 1. Cockcroft_IDEAL - mGFR_unindexed, TAI: baseline IBW
+
+```{r plot1}
+p1 <- ggplot(master, aes(x = TAI, y = diff_Cockcroft_IDEAL_measured_unadj, color = sex)) +
+  geom_point(size = 0.5) +
+  xlim(min(master$TAI), max(master$TAI)) +
+  coord_cartesian(ylim = c(-50, 50), xlim = c(min(master$TAI), 300)) +
+  geom_smooth(method = "lm", se = TRUE, aes(group = sex, color = sex)) +
+  scale_color_manual(values = c("Male" = "darkblue", "Female" = "#CC5500")) +
+  theme_bw() +
+  ggtitle("Sex specific plots") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  ylab(ylab_diff) +
+  xlab(xlab_tai) +
+  scale_y_continuous(breaks = seq(-50, 50, by = 10)) +
+  theme(plot.title   = element_text(size = 13),
+        axis.text.x  = element_text(size = 14),
+        axis.text.y  = element_text(size = 14),
+        legend.title = element_blank(),
+        panel.background = element_rect(fill = "white", colour = "white"),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank())
+
+p1
+save_plot_as_pptx(p1, file.path(plot_dir, "plot1_TAI_CockcroftIDEAL.pptx"))
+```
+
+[Download Plot 1 as PowerPoint (.pptx)](plots_pptx/plot1_TAI_CockcroftIDEAL.pptx)
+
+# 2. Cockcroft_IDEAL - mGFR_unindexed, BMI: baseline IBW
+
+```{r plot2}
+p2 <- ggplot(master, aes(x = BMI, y = diff_Cockcroft_IDEAL_measured_unadj, color = sex)) +
+  geom_point(size = 0.5) +
+  xlim(min(master$BMI), max(master$BMI)) +
+  coord_cartesian(ylim = c(-50, 50), xlim = c(min(master$BMI), 45)) +
+  geom_smooth(method = "lm", se = TRUE, aes(group = sex, color = sex)) +
+  scale_color_manual(values = c("Male" = "darkblue", "Female" = "#CC5500")) +
+  theme_bw() +
+  ggtitle("Sex specific plots") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  ylab(ylab_diff) +
+  xlab(xlab_bmi) +
+  scale_y_continuous(breaks = seq(-50, 50, by = 10)) +
+  theme(plot.title   = element_text(size = 13),
+        axis.text.x  = element_text(size = 14),
+        axis.text.y  = element_text(size = 14),
+        legend.title = element_blank(),
+        panel.background = element_rect(fill = "white", colour = "white"),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank())
+
+p2
+save_plot_as_pptx(p2, file.path(plot_dir, "plot2_BMI_CockcroftIDEAL.pptx"))
+```
+
+[Download Plot 2 as PowerPoint (.pptx)](plots_pptx/plot2_BMI_CockcroftIDEAL.pptx)
+
+# 3. Cockcroft_IDEAL_adj - mGFR_unindexed, TAI: baseline IBW adjusted
+
+```{r plot3}
+p3 <- ggplot(master, aes(x = TAI, y = diff_Cockcroft_IDEAL_adj_measured_unadj, color = sex)) +
+  geom_point(size = 0.5) +
+  xlim(min(master$TAI), max(master$TAI)) +
+  coord_cartesian(ylim = c(-50, 50), xlim = c(min(master$TAI), 300)) +
+  geom_smooth(method = "lm", se = TRUE, aes(group = sex, color = sex)) +
+  scale_color_manual(values = c("Male" = "darkblue", "Female" = "#CC5500")) +
+  theme_bw() +
+  ggtitle("Sex specific plots") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  ylab(ylab_diff) +
+  xlab(xlab_tai) +
+  scale_y_continuous(breaks = seq(-50, 50, by = 10)) +
+  theme(plot.title   = element_text(size = 13),
+        axis.text.x  = element_text(size = 14),
+        axis.text.y  = element_text(size = 14),
+        legend.title = element_blank(),
+        panel.background = element_rect(fill = "white", colour = "white"),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank())
+
+p3
+save_plot_as_pptx(p3, file.path(plot_dir, "plot3_TAI_CockcroftIDEALadj.pptx"))
+```
+
+[Download Plot 3 as PowerPoint (.pptx)](plots_pptx/plot3_TAI_CockcroftIDEALadj.pptx)
+
+# 4. Cockcroft_IDEAL_adj - mGFR_unindexed, BMI: baseline IBW adjusted
+
+```{r plot4}
+p4 <- ggplot(master, aes(x = BMI, y = diff_Cockcroft_IDEAL_adj_measured_unadj, color = sex)) +
+  geom_point(size = 0.5) +
+  xlim(min(master$BMI), max(master$BMI)) +
+  coord_cartesian(ylim = c(-50, 50), xlim = c(min(master$BMI), 45)) +
+  geom_smooth(method = "lm", se = TRUE, aes(group = sex, color = sex)) +
+  scale_color_manual(values = c("Male" = "darkblue", "Female" = "#CC5500")) +
+  theme_bw() +
+  ggtitle("Sex specific plots") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  ylab(ylab_diff) +
+  xlab(xlab_bmi) +
+  scale_y_continuous(breaks = seq(-50, 50, by = 10)) +
+  theme(plot.title   = element_text(size = 13),
+        axis.text.x  = element_text(size = 14),
+        axis.text.y  = element_text(size = 14),
+        legend.title = element_blank(),
+        panel.background = element_rect(fill = "white", colour = "white"),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank())
+
+p4
+save_plot_as_pptx(p4, file.path(plot_dir, "plot4_BMI_CockcroftIDEALadj.pptx"))
+```
+
+[Download Plot 4 as PowerPoint (.pptx)](plots_pptx/plot4_BMI_CockcroftIDEALadj.pptx)
+
+# 5. Cockcroft - mGFR_unindexed, TAI
+
+```{r plot5}
+p5 <- ggplot(master, aes(x = TAI, y = diff_Cockcroft_measured_unadj, color = sex)) +
+  geom_point(size = 0.5) +
+  xlim(min(master$TAI), max(master$TAI)) +
+  coord_cartesian(ylim = c(-50, 50), xlim = c(min(master$TAI), 300)) +
+  geom_smooth(method = "lm", se = TRUE, aes(group = sex, color = sex)) +
+  scale_color_manual(values = c("Male" = "darkblue", "Female" = "#CC5500")) +
+  theme_bw() +
+  ggtitle("Sex specific plots") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  ylab(ylab_diff) +
+  xlab(xlab_tai) +
+  scale_y_continuous(breaks = seq(-50, 50, by = 10)) +
+  theme(plot.title   = element_text(size = 13),
+        axis.text.x  = element_text(size = 14),
+        axis.text.y  = element_text(size = 14),
+        legend.title = element_blank(),
+        panel.background = element_rect(fill = "white", colour = "white"),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank())
+
+p5
+save_plot_as_pptx(p5, file.path(plot_dir, "plot5_TAI_Cockcroft.pptx"))
+```
+
+[Download Plot 5 as PowerPoint (.pptx)](plots_pptx/plot5_TAI_Cockcroft.pptx)
+
+# 6. Cockcroft - mGFR_unindexed, BMI
+
+```{r plot6}
+p6 <- ggplot(master, aes(x = BMI, y = diff_Cockcroft_measured_unadj, color = sex)) +
+  geom_point(size = 0.5) +
+  xlim(min(master$BMI), max(master$BMI)) +
+  coord_cartesian(ylim = c(-50, 50), xlim = c(min(master$BMI), 45)) +
+  geom_smooth(method = "lm", se = TRUE, aes(group = sex, color = sex)) +
+  scale_color_manual(values = c("Male" = "darkblue", "Female" = "#CC5500")) +
+  theme_bw() +
+  ggtitle("Sex specific plots") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  ylab(ylab_diff) +
+  xlab(xlab_bmi) +
+  scale_y_continuous(breaks = seq(-50, 50, by = 10)) +
+  theme(plot.title   = element_text(size = 13),
+        axis.text.x  = element_text(size = 14),
+        axis.text.y  = element_text(size = 14),
+        legend.title = element_blank(),
+        panel.background = element_rect(fill = "white", colour = "white"),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank())
+
+p6
+save_plot_as_pptx(p6, file.path(plot_dir, "plot6_BMI_Cockcroft.pptx"))
+```
+
+[Download Plot 6 as PowerPoint (.pptx)](plots_pptx/plot6_BMI_Cockcroft.pptx)

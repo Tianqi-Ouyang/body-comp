@@ -1,0 +1,391 @@
+---
+title: "New plots"
+output: html_document
+date: "2025-04-28"
+---
+
+```{r setup, include=FALSE}
+
+library(tidyverse)
+library(tableone)
+library(writexl)
+library(gtsummary)
+library(survival)
+library(ggplot2)
+library(readxl)
+library(ggpubr)
+library(splines)
+library(xlsx)
+library(lattice)
+library(mice)
+library(DescTools)
+library(survminer)
+library(finalfit)
+library(tidycmprsk)
+library(sqldf)
+library(ggsurvfit)
+library(gridExtra)
+library(openxlsx)
+
+master <- read_csv("/Users/to909/Downloads/OncoGFR_MGH_final_333125.csv") 
+
+Cockcroft <- function(age,weight_kg,male,cre){
+  if(male==0){
+    value=(140-age)*weight_kg*0.85/(72*cre)}
+  else{
+    value=(140-age)*weight_kg/(72*cre) 
+  }
+}
+
+
+
+master <- master %>% 
+  mutate(height_inches=height/ 2.54,
+         IBW_kg=case_when(sex=="Male" & height_inches >= 60 ~ 50+2.3*(height_inches-60),
+                          sex=="Female" & height_inches >= 60  ~ 45.5+2.3*(height_inches-60),
+                          sex=="Male" & height_inches < 60 ~ 50-0.833 *(height_inches-60),
+                          sex=="Female" & height_inches < 60  ~ 45.5-0.758 *(height_inches-60)),
+         AjBW = IBW_kg + 0.4*(weight - IBW_kg))
+         
+
+master$Cockcroft_IDEAL <-  mapply(Cockcroft,master$age,master$IBW_kg,master$male,master$Cr)
+master$Cockcroft <-  mapply(Cockcroft,master$age,master$weight,master$male,master$Cr)
+master$Cockcroft_IDEAL_adjusted <-  mapply(Cockcroft,master$age,master$AjBW,master$male,master$Cr)
+
+
+
+master <- master %>% mutate(diff_Cockcroft_IDEAL_measured_unadj=mGFR_unindexed-Cockcroft_IDEAL,
+                            diff_Cockcroft_measured_unadj=mGFR_unindexed-Cockcroft,
+                            diff_Cockcroft_IDEAL_adj_measured_unadj=mGFR_unindexed-Cockcroft_IDEAL_adjusted
+                            )
+
+a <- master %>% select(age,sex,height,height_inches,weight,BMI,IBW_kg,Cockcroft_IDEAL,Cockcroft,mGFR_unindexed,diff_Cockcroft_IDEAL_measured_unadj,diff_Cockcroft_measured_unadj)
+
+# write.xlsx(
+#   master,
+#   "/Users/to909/Downloads/OncoGFR_MGH_final_0428.xlsx",
+#   sheetName = "Sheet1",
+#   rowNames = F,
+#   append = FALSE,
+#   showNA = F
+# )
+# 
+# write_xlsx(
+#   master,
+#   "/Users/to909/Downloads/OncoGFR_MGH_final_0428.xlsx")
+```
+
+
+
+# 1.Cockcroft_IDEAL-mGFR_unindexed TAI: baseline IBW
+```{r,echo=F,warning=FALSE,message = FALSE}
+
+models <- by(master, master$sex, function(df) {
+  lm(diff_Cockcroft_IDEAL_measured_unadj ~ TAI, data = df)
+})
+
+coefs <- lapply(models, coef)
+
+# Create annotation data frame
+annotations <- data.frame(
+  sex = names(coefs),
+  label = sprintf("y = %.2f + %.2fx", 
+                  sapply(coefs, "[", 1),   # Intercept
+                  sapply(coefs, "[", 2)),  # Slope
+  x = min(master$BMI) + 0.1 * diff(range(master$BMI)),  # x-position
+  y = c(0.9 * 50, 0.75 * 50)  # y-position (different for Male and Female)
+)
+
+
+ggplot(master, aes(x = TAI, y = diff_Cockcroft_IDEAL_measured_unadj, color = sex)) +
+    geom_point(size = 0.5) + # Color points based on sex
+    xlim(min(master$TAI), max(master$TAI)) + 
+    coord_cartesian(ylim = c(-50,50),xlim=c(min(master$TAI),300)) +
+    geom_smooth(method = "lm", se = TRUE, aes(group = sex, color = sex)) + # Add regression lines for each sex
+    scale_color_manual(values = c("Male" = "darkblue", "Female" = "#CC5500")) + # Define custom colors
+    theme_bw() + 
+    ggtitle("Sex specific plots") +
+    geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+    ylab("mGFR_unindexed - Cockcroft_IDEAL") +
+    xlab(expression("Total adiposity index (cm"^2/"m"^2*")") ) +
+    scale_y_continuous(breaks = seq(-50, 50, by = 10))+
+    theme(
+      plot.title = element_text(size = 13),
+      axis.text.x = element_text(size = 14),
+      axis.text.y = element_text(size = 14),
+      legend.title = element_blank() # Optionally remove legend title
+    )+
+  theme(
+    panel.background = element_rect(fill = "white", colour = "white"), # Set background to white
+    panel.grid.major = element_blank(),  # Remove major grid lines
+    panel.grid.minor = element_blank()   # Remove minor grid lines
+  )+ 
+  geom_text(
+    data = annotations,
+    aes(x = 20, y = y, label = label, color = sex),
+    hjust = 0,
+    size = 3.5,
+    show.legend = FALSE
+  )
+  
+```
+
+
+# 2.Cockcroft_IDEAL-mGFR_unindexed BMI : baseline IBW
+```{r,echo=F,warning=FALSE,message = FALSE}
+models <- by(master, master$sex, function(df) {
+  lm(diff_Cockcroft_IDEAL_measured_unadj ~ TAI, data = df)
+})
+
+coefs <- lapply(models, coef)
+
+# Create annotation data frame
+annotations <- data.frame(
+  sex = names(coefs),
+  label = sprintf("y = %.2f + %.2fx", 
+                  sapply(coefs, "[", 1),   # Intercept
+                  sapply(coefs, "[", 2)),  # Slope
+  x = min(master$BMI) + 0.1 * diff(range(master$BMI)),  # x-position
+  y = c(0.9 * 50, 0.75 * 50)  # y-position (different for Male and Female)
+)
+
+ggplot(master, aes(x = BMI, y = diff_Cockcroft_IDEAL_measured_unadj, color = sex)) +
+    geom_point(size = 0.5) + # Color points based on sex
+    xlim(min(master$BMI), max(master$BMI)) + 
+    coord_cartesian(ylim = c(-50, 50),xlim = c(min(master$BMI), 45)) +
+    geom_smooth(method = "lm", se = TRUE, aes(group = sex, color = sex)) + # Add regression lines for each sex
+    scale_color_manual(values = c("Male" = "darkblue", "Female" = "#CC5500")) + # Define custom colors
+    theme_bw() + 
+    ggtitle("Sex specific plots") +
+    geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+    ylab("mGFR_unindexed - Cockcroft_IDEAL") +
+    xlab(expression("BMI (kg/m"^2*")")) +
+    scale_y_continuous(breaks = seq(-50, 50, by = 10))+
+    theme(
+      plot.title = element_text(size = 13),
+      axis.text.x = element_text(size = 14),
+      axis.text.y = element_text(size = 14),
+      legend.title = element_blank() # Optionally remove legend title
+    )+
+  theme(
+    panel.background = element_rect(fill = "white", colour = "white"), # Set background to white
+    panel.grid.major = element_blank(),  # Remove major grid lines
+    panel.grid.minor = element_blank()   # Remove minor grid lines
+  )+ 
+  geom_text(
+    data = annotations,
+    aes(x = 20, y = y, label = label, color = sex),
+    hjust = 0,
+    size = 3.5,
+    show.legend = FALSE
+  )
+```
+
+
+# 3.Cockcroft_IDEAL_adj-mGFR_unindexed TAI: baseline IBW adjusted
+```{r,echo=F,warning=FALSE,message = FALSE}
+models <- by(master, master$sex, function(df) {
+  lm(diff_Cockcroft_IDEAL_measured_unadj ~ TAI, data = df)
+})
+
+coefs <- lapply(models, coef)
+
+# Create annotation data frame
+annotations <- data.frame(
+  sex = names(coefs),
+  label = sprintf("y = %.2f + %.2fx", 
+                  sapply(coefs, "[", 1),   # Intercept
+                  sapply(coefs, "[", 2)),  # Slope
+  x = min(master$BMI) + 0.1 * diff(range(master$BMI)),  # x-position
+  y = c(0.9 * 50, 0.75 * 50)  # y-position (different for Male and Female)
+)
+
+ggplot(master, aes(x = TAI, y = diff_Cockcroft_IDEAL_adj_measured_unadj, color = sex)) +
+    geom_point(size = 0.5) + # Color points based on sex
+    xlim(min(master$TAI), max(master$TAI)) + 
+    coord_cartesian(ylim = c(-50,50),xlim=c(min(master$TAI),300)) +
+    geom_smooth(method = "lm", se = TRUE, aes(group = sex, color = sex)) + # Add regression lines for each sex
+    scale_color_manual(values = c("Male" = "darkblue", "Female" = "#CC5500")) + # Define custom colors
+    theme_bw() + 
+    ggtitle("Sex specific plots") +
+    geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+    ylab("mGFR_unindexed - Cockcroft_IDEAL") +
+    xlab(expression("Total adiposity index (cm"^2/"m"^2*")") ) +
+    scale_y_continuous(breaks = seq(-50, 50, by = 10))+
+    theme(
+      plot.title = element_text(size = 13),
+      axis.text.x = element_text(size = 14),
+      axis.text.y = element_text(size = 14),
+      legend.title = element_blank() # Optionally remove legend title
+    )+
+  theme(
+    panel.background = element_rect(fill = "white", colour = "white"), # Set background to white
+    panel.grid.major = element_blank(),  # Remove major grid lines
+    panel.grid.minor = element_blank()   # Remove minor grid lines
+  )+ 
+  geom_text(
+    data = annotations,
+    aes(x = 20, y = y, label = label, color = sex),
+    hjust = 0,
+    size = 3.5,
+    show.legend = FALSE
+  )
+```
+
+
+# 4.Cockcroft_IDEAL_adj-mGFR_unindexed BMI : baseline IBW adjusted
+```{r,echo=F,warning=FALSE,message = FALSE}
+models <- by(master, master$sex, function(df) {
+  lm(diff_Cockcroft_IDEAL_measured_unadj ~ TAI, data = df)
+})
+
+coefs <- lapply(models, coef)
+
+# Create annotation data frame
+annotations <- data.frame(
+  sex = names(coefs),
+  label = sprintf("y = %.2f + %.2fx", 
+                  sapply(coefs, "[", 1),   # Intercept
+                  sapply(coefs, "[", 2)),  # Slope
+  x = min(master$BMI) + 0.1 * diff(range(master$BMI)),  # x-position
+  y = c(0.9 * 50, 0.75 * 50)  # y-position (different for Male and Female)
+)
+
+ggplot(master, aes(x = BMI, y = diff_Cockcroft_IDEAL_adj_measured_unadj, color = sex)) +
+    geom_point(size = 0.5) + # Color points based on sex
+    xlim(min(master$BMI), max(master$BMI)) + 
+    coord_cartesian(ylim = c(-50, 50),xlim = c(min(master$BMI), 45)) +
+    geom_smooth(method = "lm", se = TRUE, aes(group = sex, color = sex)) + # Add regression lines for each sex
+    scale_color_manual(values = c("Male" = "darkblue", "Female" = "#CC5500")) + # Define custom colors
+    theme_bw() + 
+    ggtitle("Sex specific plots") +
+    geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+    ylab("mGFR_unindexed - Cockcroft_IDEAL") +
+    xlab(expression("BMI (kg/m"^2*")")) +
+    scale_y_continuous(breaks = seq(-50, 50, by = 10))+
+    theme(
+      plot.title = element_text(size = 13),
+      axis.text.x = element_text(size = 14),
+      axis.text.y = element_text(size = 14),
+      legend.title = element_blank() # Optionally remove legend title
+    )+
+  theme(
+    panel.background = element_rect(fill = "white", colour = "white"), # Set background to white
+    panel.grid.major = element_blank(),  # Remove major grid lines
+    panel.grid.minor = element_blank()   # Remove minor grid lines
+  )+ 
+  geom_text(
+    data = annotations,
+    aes(x = 20, y = y, label = label, color = sex),
+    hjust = 0,
+    size = 3.5,
+    show.legend = FALSE
+  )
+```
+
+
+
+# 5.Cockcroft-mGFR_unindexed TAI 
+```{r,echo=F,warning=FALSE,message = FALSE}
+models <- by(master, master$sex, function(df) {
+  lm(diff_Cockcroft_IDEAL_measured_unadj ~ TAI, data = df)
+})
+
+coefs <- lapply(models, coef)
+
+# Create annotation data frame
+annotations <- data.frame(
+  sex = names(coefs),
+  label = sprintf("y = %.2f + %.2fx", 
+                  sapply(coefs, "[", 1),   # Intercept
+                  sapply(coefs, "[", 2)),  # Slope
+  x = min(master$BMI) + 0.1 * diff(range(master$BMI)),  # x-position
+  y = c(0.9 * 50, 0.75 * 50)  # y-position (different for Male and Female)
+)
+
+ggplot(master, aes(x = TAI, y = diff_Cockcroft_measured_unadj, color = sex)) +
+    geom_point(size = 0.5) + # Color points based on sex
+    xlim(min(master$TAI), max(master$TAI)) + 
+    coord_cartesian(ylim = c(-50, 50), xlim= c(min(master$TAI),300)) +
+    geom_smooth(method = "lm", se = TRUE, aes(group = sex, color = sex)) + # Add regression lines for each sex
+    scale_color_manual(values = c("Male" = "darkblue", "Female" = "#CC5500")) + # Define custom colors
+    theme_bw() + 
+    ggtitle("Sex specific plots") +
+    geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+    ylab("mGFR_unindexed - Cockcroft") +
+    xlab(expression("Total adiposity index (cm"^2/"m"^2*")") ) +
+    scale_y_continuous(breaks = seq(-50, 50, by = 10))+
+    theme(
+      plot.title = element_text(size = 13),
+      axis.text.x = element_text(size = 14),
+      axis.text.y = element_text(size = 14),
+      legend.title = element_blank() # Optionally remove legend title
+    )+
+  theme(
+    panel.background = element_rect(fill = "white", colour = "white"), # Set background to white
+    panel.grid.major = element_blank(),  # Remove major grid lines
+    panel.grid.minor = element_blank()   # Remove minor grid lines
+  )+ 
+  geom_text(
+    data = annotations,
+    aes(x = 20, y = y, label = label, color = sex),
+    hjust = 0,
+    size = 3.5,
+    show.legend = FALSE
+  )
+```
+
+
+# 6.Cockcroft-mGFR_unindexed BMI 
+```{r,echo=F,warning=FALSE,message = FALSE}
+models <- by(master, master$sex, function(df) {
+  lm(diff_Cockcroft_IDEAL_measured_unadj ~ TAI, data = df)
+})
+
+coefs <- lapply(models, coef)
+
+# Create annotation data frame
+annotations <- data.frame(
+  sex = names(coefs),
+  label = sprintf("y = %.2f + %.2fx", 
+                  sapply(coefs, "[", 1),   # Intercept
+                  sapply(coefs, "[", 2)),  # Slope
+  x = min(master$BMI) + 0.1 * diff(range(master$BMI)),  # x-position
+  y = c(0.9 * 50, 0.75 * 50)  # y-position (different for Male and Female)
+)
+
+ggplot(master, aes(x = BMI, y = diff_Cockcroft_measured_unadj, color = sex)) +
+    geom_point(size = 0.5) + # Color points based on sex
+    xlim(min(master$BMI), max(master$BMI)) + 
+    coord_cartesian(ylim = c(-50, 50),xlim = c(min(master$BMI), 45)) +
+    geom_smooth(method = "lm", se = TRUE, aes(group = sex, color = sex)) + # Add regression lines for each sex
+    scale_color_manual(values = c("Male" = "darkblue", "Female" = "#CC5500")) + # Define custom colors
+    theme_bw() + 
+    ggtitle("Sex specific plots") +
+    geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+    ylab("mGFR_unindexed - Cockcroft") +
+    xlab(expression("BMI (kg/m"^2*")")) +
+    scale_y_continuous(breaks = seq(-50, 50, by = 10))+
+    theme(
+      plot.title = element_text(size = 13),
+      axis.text.x = element_text(size = 14),
+      axis.text.y = element_text(size = 14),
+      legend.title = element_blank() # Optionally remove legend title
+    )+
+  theme(
+    panel.background = element_rect(fill = "white", colour = "white"), # Set background to white
+    panel.grid.major = element_blank(),  # Remove major grid lines
+    panel.grid.minor = element_blank()   # Remove minor grid lines
+  )+ 
+  geom_text(
+    data = annotations,
+    aes(x = 20, y = y, label = label, color = sex),
+    hjust = 0,
+    size = 3.5,
+    show.legend = FALSE
+  )
+```
+
+
+
+###########################
